@@ -12,6 +12,12 @@
 //
 // Where PROVISIONER_IMAGE_REGISTRY is set (clin), the provisioner images come
 // from that account's own ECR instead, and tags are listed there.
+//
+// An optional maximum release (PROVISIONER_MAX_RELEASE_PARAM, an SSM parameter
+// holding vX.Y.Z or "none") caps what LatestVersion reports, so a new
+// provisioner release is not adopted until an operator raises the ceiling. The
+// cap is applied at read time: the shared latest-tag cache keeps holding the
+// absolute newest release. See maxrelease.go.
 package dockerhub
 
 import (
@@ -100,6 +106,13 @@ type Resolver struct {
 	mu    sync.Mutex
 	cache map[string]cacheEntry
 	creds *dockerCreds // resolved lazily, then reused
+
+	// Maximum-release ceiling (see maxrelease.go). maxReleaseParam empty
+	// disables the feature entirely (no SSM reads).
+	maxReleaseParam string
+	maxReleaseTTL   time.Duration
+	maxRelease      maxReleaseState
+	capped          map[string]cappedEntry
 }
 
 type dockerCreds struct {
@@ -123,6 +136,9 @@ func NewResolver(sm SecretsAPI, ssmClient SSMAPI, secretArn, env string) *Resolv
 		ttl:       defaultTTL,
 		now:       time.Now,
 		cache:     make(map[string]cacheEntry),
+
+		maxReleaseTTL: defaultMaxReleaseTTL,
+		capped:        make(map[string]cappedEntry),
 	}
 }
 
@@ -135,11 +151,17 @@ func NewECRResolver(ecrClient ECRAPI, ssmClient SSMAPI, env string) *Resolver {
 
 // NewResolverFromEnv uses ECR when PROVISIONER_IMAGE_REGISTRY is set, and
 // Docker Hub with DOCKER_HUB_CREDENTIALS_SECRET_ARN otherwise.
+// PROVISIONER_MAX_RELEASE_PARAM, when set, names the max-release ceiling
+// parameter.
 func NewResolverFromEnv(cfg aws.Config) *Resolver {
+	var r *Resolver
 	if os.Getenv("PROVISIONER_IMAGE_REGISTRY") != "" {
-		return NewECRResolver(ecr.NewFromConfig(cfg), ssm.NewFromConfig(cfg), os.Getenv("ENV"))
+		r = NewECRResolver(ecr.NewFromConfig(cfg), ssm.NewFromConfig(cfg), os.Getenv("ENV"))
+	} else {
+		r = NewResolver(secretsmanager.NewFromConfig(cfg), ssm.NewFromConfig(cfg), os.Getenv("DOCKER_HUB_CREDENTIALS_SECRET_ARN"), os.Getenv("ENV"))
 	}
-	return NewResolver(secretsmanager.NewFromConfig(cfg), ssm.NewFromConfig(cfg), os.Getenv("DOCKER_HUB_CREDENTIALS_SECRET_ARN"), os.Getenv("ENV"))
+	r.maxReleaseParam = os.Getenv("PROVISIONER_MAX_RELEASE_PARAM")
+	return r
 }
 
 // LatestVersion returns the highest real vX.Y.Z tag for image (e.g.
@@ -148,7 +170,16 @@ func NewResolverFromEnv(cfg aws.Config) *Resolver {
 // only as a last resort queries Docker Hub directly (self-healing if the
 // scheduled refresher hasn't populated SSM yet). An empty string means
 // "unknown" — callers should treat that as "can't determine" and not flag.
+//
+// With a maximum release set, the result is the highest release at or below
+// it (see capLatest).
 func (r *Resolver) LatestVersion(ctx context.Context, image string) string {
+	return r.capLatest(ctx, image, r.absoluteLatest(ctx, image), r.MaxRelease(ctx))
+}
+
+// absoluteLatest is the newest release regardless of any ceiling: the value the
+// shared SSM cache holds.
+func (r *Resolver) absoluteLatest(ctx context.Context, image string) string {
 	// L1: in-process cache.
 	r.mu.Lock()
 	entry, ok := r.cache[image]
@@ -262,30 +293,30 @@ func (r *Resolver) whitelistImages(ctx context.Context) ([]string, error) {
 }
 
 func (r *Resolver) fetchLatest(ctx context.Context, image string) (string, error) {
+	tags, err := r.fetchTags(ctx, image)
+	if err != nil {
+		return "", err
+	}
+	return highestSemver(tags), nil
+}
+
+// fetchTags lists every tag of image in the source registry (ECR or Docker Hub).
+func (r *Resolver) fetchTags(ctx context.Context, image string) ([]string, error) {
 	if r.ecr != nil {
-		tags, err := r.listECRTags(ctx, image)
-		if err != nil {
-			return "", err
-		}
-		return highestSemver(tags), nil
+		return r.listECRTags(ctx, image)
 	}
 
 	creds, err := r.getCreds(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	token, err := r.getToken(ctx, image, creds)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
-	tags, err := r.listTags(ctx, image, token)
-	if err != nil {
-		return "", err
-	}
-
-	return highestSemver(tags), nil
+	return r.listTags(ctx, image, token)
 }
 
 func (r *Resolver) getCreds(ctx context.Context) (*dockerCreds, error) {
@@ -407,34 +438,71 @@ func (r *Resolver) listECRTags(ctx context.Context, image string) ([]string, err
 // highestSemver returns the highest vX.Y.Z tag (preserving its original "v"
 // prefix form), or "" if none of the tags are real release versions.
 func highestSemver(tags []string) string {
-	type parsed struct {
-		raw     string
-		a, b, c int
-	}
-	var versions []parsed
+	return highestSemverAtMost(tags, "")
+}
+
+// highestSemverAtMost returns the highest vX.Y.Z tag that is <= ceiling
+// (ceiling "" means no limit), or "" if there is none.
+func highestSemverAtMost(tags []string, ceiling string) string {
+	var versions []string
 	for _, t := range tags {
-		m := semverTag.FindStringSubmatch(t)
-		if m == nil {
+		if !IsRelease(t) {
 			continue
 		}
-		a, _ := strconv.Atoi(m[1])
-		b, _ := strconv.Atoi(m[2])
-		c, _ := strconv.Atoi(m[3])
-		versions = append(versions, parsed{raw: t, a: a, b: b, c: c})
+		if ceiling != "" && CompareReleases(t, ceiling) > 0 {
+			continue
+		}
+		versions = append(versions, t)
 	}
 	if len(versions) == 0 {
 		return ""
 	}
-	sort.Slice(versions, func(i, j int) bool {
-		if versions[i].a != versions[j].a {
-			return versions[i].a > versions[j].a
-		}
-		if versions[i].b != versions[j].b {
-			return versions[i].b > versions[j].b
-		}
-		return versions[i].c > versions[j].c
+	sort.SliceStable(versions, func(i, j int) bool {
+		return CompareReleases(versions[i], versions[j]) > 0
 	})
-	return versions[0].raw
+	return versions[0]
+}
+
+// IsRelease reports whether tag is a real vX.Y.Z release tag.
+func IsRelease(tag string) bool {
+	return semverTag.MatchString(tag)
+}
+
+// CompareReleases compares two release tags numerically (an optional leading
+// "v" is ignored): -1 if a < b, 0 if equal, 1 if a > b. Both must satisfy
+// IsRelease; a non-release sorts below every release.
+func CompareReleases(a, b string) int {
+	pa, okA := parseRelease(a)
+	pb, okB := parseRelease(b)
+	switch {
+	case !okA && !okB:
+		return 0
+	case !okA:
+		return -1
+	case !okB:
+		return 1
+	}
+	for i := 0; i < 3; i++ {
+		if pa[i] != pb[i] {
+			if pa[i] < pb[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+func parseRelease(tag string) ([3]int, bool) {
+	m := semverTag.FindStringSubmatch(tag)
+	if m == nil {
+		return [3]int{}, false
+	}
+	var out [3]int
+	for i := 0; i < 3; i++ {
+		out[i], _ = strconv.Atoi(m[i+1])
+	}
+	return out, true
 }
 
 // IsOutdated reports whether a node running currentTag should be nudged to
@@ -446,25 +514,11 @@ func IsOutdated(currentTag, latest string) bool {
 	if latest == "" {
 		return false
 	}
-	cur := semverTag.FindStringSubmatch(currentTag)
-	if cur == nil {
+	if !IsRelease(currentTag) {
 		return true // floating / non-release tag — nudge to pin
 	}
-	lat := semverTag.FindStringSubmatch(latest)
-	if lat == nil {
+	if !IsRelease(latest) {
 		return false
 	}
-	ca, _ := strconv.Atoi(cur[1])
-	cb, _ := strconv.Atoi(cur[2])
-	cc, _ := strconv.Atoi(cur[3])
-	la, _ := strconv.Atoi(lat[1])
-	lb, _ := strconv.Atoi(lat[2])
-	lc, _ := strconv.Atoi(lat[3])
-	if ca != la {
-		return ca < la
-	}
-	if cb != lb {
-		return cb < lb
-	}
-	return cc < lc
+	return CompareReleases(currentTag, latest) < 0
 }

@@ -87,6 +87,8 @@ resource "aws_lambda_function" "service_lambda" {
       # Docker Hub credentials (shared with the ECS provisioner) used to look up
       # the latest released provisioner image tag for the outdated-node hint.
       DOCKER_HUB_CREDENTIALS_SECRET_ARN = data.terraform_remote_state.platform_infrastructure.outputs.docker_hub_credentials_arn
+      # Operator-set maximum provisioner release (change control).
+      PROVISIONER_MAX_RELEASE_PARAM = aws_ssm_parameter.provisioner_max_release.name
     }
   }
 }
@@ -135,6 +137,9 @@ resource "aws_lambda_function" "eventbridge_handler_lambda" {
       SUBNET_IDS              = join(",", data.terraform_remote_state.vpc.outputs.private_subnet_ids)
       SECURITY_GROUP          = data.terraform_remote_state.platform_infrastructure.outputs.rehydration_fargate_security_group_id
       TASK_DEF_CONTAINER_NAME = var.tier
+      # Phase 2 re-provisions with the node's stored tag; a floating one
+      # resolves at or below this ceiling.
+      PROVISIONER_MAX_RELEASE_PARAM = aws_ssm_parameter.provisioner_max_release.name
     }
   }
 }

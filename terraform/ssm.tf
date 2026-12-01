@@ -48,3 +48,26 @@ resource "aws_ssm_parameter" "provisioner_latest_tag" {
     Service     = var.service_name
   }
 }
+
+# PROVISIONER MAX RELEASE (change control)
+# vX.Y.Z = new and updated compute nodes use at most this provisioner release,
+# and nodes at it are not offered an update; "none" (or anything that isn't
+# vX.Y.Z) = no ceiling. Operators raise or lift it with aws ssm put-parameter;
+# ignore_changes keeps Terraform from reverting that. Read by the service and
+# EventBridge handler Lambdas (cached for a minute).
+resource "aws_ssm_parameter" "provisioner_max_release" {
+  name  = "/${var.environment_name}/${var.service_name}/provisioner-max-release"
+  type  = "String"
+  value = var.provisioner_max_release
+
+  description = "Maximum provisioner release (vX.Y.Z) for compute nodes, or none"
+
+  lifecycle {
+    ignore_changes = [value]
+  }
+
+  tags = {
+    Environment = var.environment_name
+    Service     = var.service_name
+  }
+}

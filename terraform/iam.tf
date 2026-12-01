@@ -660,6 +660,19 @@ data "aws_iam_policy_document" "eventbridge_handler_iam_policy_document" {
     resources = ["*"]
   }
 
+  # Phase 2 resolves a node's floating provisioner tag at or below the
+  # operator-set maximum release: it reads that parameter and the shared
+  # latest-tag cache (read only; String parameters, no KMS).
+  statement {
+    sid     = "EventBridgeHandlerProvisionerReleaseParams"
+    effect  = "Allow"
+    actions = ["ssm:GetParameter"]
+    resources = concat(
+      [aws_ssm_parameter.provisioner_max_release.arn],
+      [for p in aws_ssm_parameter.provisioner_latest_tag : p.arn],
+    )
+  }
+
 }
 
 

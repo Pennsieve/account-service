@@ -61,6 +61,15 @@ variable "provisioner_image_tag" {
   default     = "latest"
 }
 
+# Initial value of the provisioner max-release parameter (change control). A
+# release tag vX.Y.Z caps which provisioner release nodes are created/updated
+# with; "none" (or anything else) means no ceiling. Terraform only seeds it:
+# operators change it with aws ssm put-parameter (see README).
+variable "provisioner_max_release" {
+  description = "Initial maximum provisioner release (vX.Y.Z) or none"
+  default     = "none"
+}
+
 variable "container_memory" {
   default = "2048"
 }

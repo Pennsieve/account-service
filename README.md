@@ -254,6 +254,55 @@ The Lambda function uses standard AWS SDK environment variables:
 - `AWS_REGION` - AWS region
 - `DYNAMODB_TABLE_NAME` - DynamoDB table for account storage
 
+### Gating a provisioner rollout (maximum release)
+
+For change control (prod, clin) an operator can hold compute nodes at a
+provisioner release until a newer one is approved. The SSM String parameter
+`/<env>/account-service/provisioner-max-release` holds either a release tag
+`vX.Y.Z` (the ceiling) or `none` (no ceiling; Terraform's default, set by the
+`provisioner_max_release` variable). Any value that isn't `vX.Y.Z` also means no
+ceiling. Terraform ignores later changes to the value, so it is changed without
+a deploy, and takes effect within about a minute (each Lambda container caches
+it for one minute).
+
+With a ceiling set:
+
+- the release new and updated nodes default to, the "update available" flag
+  and the `latestVersion` reported by `GET /compute-nodes` are the highest
+  released `vX.Y.Z` at or below the ceiling;
+- a create (`POST /compute-nodes`) or update (`PUT /compute-nodes/{id}`)
+  naming a release above the ceiling is refused with 400; releases at or below
+  it are allowed, and a floating tag such as `latest` resolves to the highest
+  allowed release;
+- re-provisioning a node with the tag it already has (update-config,
+  interactive phase 2, delete) is not blocked, even above the ceiling; a node
+  stored with a floating tag resolves to the highest allowed release.
+
+The shared latest-tag cache (`provisioner-latest-tag/...`) still holds the
+newest release; the ceiling is applied when it is read. If SSM cannot be read,
+a container keeps the last ceiling it read (a ceiling in force stays in force);
+a container that never read it runs without one. If no release at or below the
+ceiling can be resolved, requests that need one fail with 503 rather than exceed
+the ceiling.
+
+```bash
+# Hold nodes at v1.58.2 (prod example; use the env name for clin)
+aws ssm put-parameter --name /prod/account-service/provisioner-max-release \
+  --type String --overwrite --value v1.58.2
+
+# Approve a newer release
+aws ssm put-parameter --name /prod/account-service/provisioner-max-release \
+  --type String --overwrite --value v1.60.0
+
+# Lift the gate
+aws ssm put-parameter --name /prod/account-service/provisioner-max-release \
+  --type String --overwrite --value none
+
+# Check the current value
+aws ssm get-parameter --name /prod/account-service/provisioner-max-release \
+  --query Parameter.Value --output text
+```
+
 ## Terraform Provider Cache (EFS)
 
 The account service includes an EFS-based caching system for Terraform providers to significantly speed up compute node provisioning operations.
