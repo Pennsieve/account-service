@@ -2,15 +2,19 @@ package compute
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"sync"
 
+	"github.com/aws/aws-lambda-go/events"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
 	"github.com/pennsieve/account-service/internal/dockerhub"
+	"github.com/pennsieve/account-service/internal/errors"
 	"github.com/pennsieve/account-service/internal/models"
 )
 
@@ -36,7 +40,24 @@ func getResolver(cfg aws.Config) *dockerhub.Resolver {
 // tag it resolved to. With PROVISIONER_IMAGE_REGISTRY set (clin), that is the
 // tag's digest in this account's ECR. ECR tags there are immutable, so there is
 // no floating "latest": it resolves to the newest release.
+//
+// With a maximum release set, a non-release tag (e.g. a node stored with the
+// floating "latest") resolves to the highest release at or below the ceiling
+// instead of floating past it. A stored release tag is used as is, even above
+// the ceiling: re-provisioning a node at the version it already runs adopts
+// nothing new. Requested tags are checked earlier by gateProvisionerTag.
 func provisionerImageRef(ctx context.Context, cfg aws.Config, image, tag string) (string, string, error) {
+	if !dockerhub.IsRelease(tag) {
+		r := getResolver(cfg)
+		if ceiling := r.MaxRelease(ctx); ceiling != "" {
+			latest := r.LatestVersion(ctx, image)
+			if latest == "" {
+				return "", "", fmt.Errorf("no release of %s at or below the maximum release %s could be resolved", image, ceiling)
+			}
+			tag = latest
+		}
+	}
+
 	registry := os.Getenv("PROVISIONER_IMAGE_REGISTRY")
 	if registry == "" {
 		return fmt.Sprintf("%s:%s", image, tag), tag, nil
@@ -105,4 +126,70 @@ func annotateLatestVersions(ctx context.Context, cfg aws.Config, nodes []models.
 		nodes[i].UpdateAvailable = nodes[i].PendingProvisionerImageTag == "" && dockerhub.IsOutdated(nodes[i].ProvisionerImageTag, latest)
 	}
 	return latestByImage[defaultProvisionerImage]
+}
+
+// releaseGate is the part of the resolver gateProvisionerTag needs.
+type releaseGate interface {
+	MaxRelease(ctx context.Context) string
+	LatestVersion(ctx context.Context, image string) string
+}
+
+// errAboveMaxRelease refuses a requested provisioner tag newer than the
+// operator-set maximum release.
+type errAboveMaxRelease struct {
+	tag, ceiling string
+}
+
+func (e *errAboveMaxRelease) Error() string {
+	return fmt.Sprintf("provisioner release %s is not allowed: the maximum release allowed in this environment is %s", e.tag, e.ceiling)
+}
+
+// errNoReleaseUnderCeiling means a ceiling is set but no release at or below
+// it could be resolved (registry unreachable, or no such release exists).
+type errNoReleaseUnderCeiling struct {
+	image, ceiling string
+}
+
+func (e *errNoReleaseUnderCeiling) Error() string {
+	return fmt.Sprintf("no release of %s at or below the maximum release %s could be resolved", e.image, e.ceiling)
+}
+
+// gateProvisionerTag applies the maximum release to the provisioner tag of a
+// create/update request (after defaulting). Without a ceiling the tag is
+// returned unchanged. With one, a release tag above it is refused, a release
+// tag at or below it is kept, and a non-release tag (e.g. "latest") resolves to
+// the highest release at or below the ceiling.
+func gateProvisionerTag(ctx context.Context, g releaseGate, image, tag string) (string, error) {
+	ceiling := g.MaxRelease(ctx)
+	if ceiling == "" {
+		return tag, nil
+	}
+	if image == "" {
+		image = defaultProvisionerImage
+	}
+	if dockerhub.IsRelease(tag) {
+		if dockerhub.CompareReleases(tag, ceiling) > 0 {
+			return "", &errAboveMaxRelease{tag: tag, ceiling: ceiling}
+		}
+		return tag, nil
+	}
+	latest := g.LatestVersion(ctx, image)
+	if latest == "" {
+		return "", &errNoReleaseUnderCeiling{image: image, ceiling: ceiling}
+	}
+	return latest, nil
+}
+
+// provisionerTagErrorResponse maps a gateProvisionerTag error to a response:
+// 400 for a tag above the ceiling, 503 when no allowed release resolves.
+func provisionerTagErrorResponse(handlerName string, err error) events.APIGatewayV2HTTPResponse {
+	status := http.StatusServiceUnavailable
+	var above *errAboveMaxRelease
+	if stderrors.As(err, &above) {
+		status = http.StatusBadRequest
+	}
+	return events.APIGatewayV2HTTPResponse{
+		StatusCode: status,
+		Body:       errors.ComputeHandlerError(handlerName, err),
+	}
 }

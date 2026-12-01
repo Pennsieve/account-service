@@ -286,6 +286,12 @@ func PostComputeNodesHandler(ctx context.Context, request events.APIGatewayV2HTT
 	if req.ProvisionerImageTag == "" {
 		req.ProvisionerImageTag = resolveDefaultProvisionerTag(ctx, cfg, req.ProvisionerImage)
 	}
+	// Apply the operator-set maximum provisioner release (change control).
+	gatedTag, err := gateProvisionerTag(ctx, getResolver(cfg), req.ProvisionerImage, req.ProvisionerImageTag)
+	if err != nil {
+		return provisionerTagErrorResponse(handlerName, err), nil
+	}
+	req.ProvisionerImageTag = gatedTag
 
 	// Default deploymentMode to "basic" if not provided
 	if req.DeploymentMode == "" {

@@ -67,6 +67,12 @@ func PutComputeNodeHandler(ctx context.Context, request events.APIGatewayV2HTTPR
 	if updateRequest.ProvisionerImageTag == "" {
 		updateRequest.ProvisionerImageTag = resolveDefaultProvisionerTag(ctx, cfg, updateRequest.ProvisionerImage)
 	}
+	// Apply the operator-set maximum provisioner release (change control).
+	gatedTag, err := gateProvisionerTag(ctx, getResolver(cfg), updateRequest.ProvisionerImage, updateRequest.ProvisionerImageTag)
+	if err != nil {
+		return provisionerTagErrorResponse(handlerName, err), nil
+	}
+	updateRequest.ProvisionerImageTag = gatedTag
 
 	subIdStr := os.Getenv("SUBNET_IDS")
 	SubNetIds := strings.Split(subIdStr, ",")
