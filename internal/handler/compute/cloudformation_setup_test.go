@@ -6,8 +6,11 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-lambda-go/events"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
 const testTemplateURL = "https://pennsieve-dev-cloudformation-templates-use1.s3.us-east-1.amazonaws.com/cfn/pennsieve-compute-role/v3.yaml"
@@ -80,6 +83,62 @@ func TestCloudFormationSetup_LeftOut(t *testing.T) {
 	legacy.ExternalId = ""
 	if newCloudFormationSetup(testTemplateURL, "3", "us-east-1", legacy) != nil {
 		t.Error("a role setup without an external ID can't use the template")
+	}
+}
+
+type fakePresigner struct {
+	got *s3.GetObjectInput
+	ttl time.Duration
+}
+
+func (f *fakePresigner) PresignGetObject(_ context.Context, in *s3.GetObjectInput, optFns ...func(*s3.PresignOptions)) (*v4.PresignedHTTPRequest, error) {
+	f.got = in
+	var o s3.PresignOptions
+	for _, fn := range optFns {
+		fn(&o)
+	}
+	f.ttl = o.Expires
+	return &v4.PresignedHTTPRequest{URL: "https://bucket.s3.amazonaws.com/key?X-Amz-Signature=abc&X-Amz-Expires=3600"}, nil
+}
+
+// A public bucket: the published URL as it is, nothing signed.
+func TestCfnTemplateURL_Public(t *testing.T) {
+	t.Setenv("CFN_TEMPLATE_URL", testTemplateURL)
+	f := &fakePresigner{}
+	got, err := cfnTemplateURL(context.Background(), f)
+	if err != nil || got != testTemplateURL || f.got != nil {
+		t.Fatalf("got %q, %v; presigned %v", got, err, f.got)
+	}
+}
+
+// A private bucket (clin: account-wide S3 Block Public Access): a link
+// presigned for the template object, valid for templateURLLifetime.
+func TestCfnTemplateURL_Presigned(t *testing.T) {
+	t.Setenv("CFN_TEMPLATE_URL", testTemplateURL)
+	t.Setenv("CFN_TEMPLATE_BUCKET", "pennsieve-clin-cloudformation-templates-use1")
+	t.Setenv("CFN_TEMPLATE_KEY", "cfn/pennsieve-compute-role/v4.yaml")
+	f := &fakePresigner{}
+	got, err := cfnTemplateURL(context.Background(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "X-Amz-Signature=") {
+		t.Errorf("got %q, want the presigned link", got)
+	}
+	if *f.got.Bucket != "pennsieve-clin-cloudformation-templates-use1" || *f.got.Key != "cfn/pennsieve-compute-role/v4.yaml" {
+		t.Errorf("presigned s3://%s/%s", *f.got.Bucket, *f.got.Key)
+	}
+	if f.ttl != templateURLLifetime {
+		t.Errorf("expires in %v, want %v", f.ttl, templateURLLifetime)
+	}
+	// The quick-create link and the command carry the signed URL intact.
+	cf := newCloudFormationSetup(got, "4", "us-east-1", testSetupResponse())
+	if !strings.Contains(cf.CloudShellCommand, "--template-url '"+got+"'") {
+		t.Errorf("command %q", cf.CloudShellCommand)
+	}
+	q, _ := url.ParseQuery(strings.SplitN(cf.QuickCreateUrl, "quickcreate?", 2)[1])
+	if q.Get("templateURL") != got {
+		t.Errorf("quick-create templateURL %q", q.Get("templateURL"))
 	}
 }
 
