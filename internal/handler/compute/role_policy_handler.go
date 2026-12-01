@@ -15,7 +15,10 @@ import (
 	"time"
 
 	"github.com/aws/aws-lambda-go/events"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	"github.com/pennsieve/account-service/internal/clients"
 	"github.com/pennsieve/account-service/internal/store_dynamodb"
@@ -115,6 +118,36 @@ func newCloudFormationSetup(templateURL, version, region string, resp roleConfig
 		QuickCreateUrl:    quickCreate,
 		CloudShellCommand: command,
 	}
+}
+
+// templateURLLifetime is how long a presigned template link works: long
+// enough to open the console and create the stack. A link signed with the
+// Lambda's temporary credentials stops working when they expire, which can be
+// sooner; the app asks for a new setup each time.
+const templateURLLifetime = time.Hour
+
+type templatePresigner interface {
+	PresignGetObject(ctx context.Context, params *s3.GetObjectInput, optFns ...func(*s3.PresignOptions)) (*v4.PresignedHTTPRequest, error)
+}
+
+// cfnTemplateURL is the compute role template's link: CFN_TEMPLATE_URL, or,
+// with CFN_TEMPLATE_BUCKET and CFN_TEMPLATE_KEY set, a link presigned for
+// that object. The bucket is public-read where it can be; where account-wide
+// S3 Block Public Access forbids that (clin), it is private and
+// CloudFormation reads the template through the signed link instead.
+func cfnTemplateURL(ctx context.Context, presigner templatePresigner) (string, error) {
+	bucket, key := os.Getenv("CFN_TEMPLATE_BUCKET"), os.Getenv("CFN_TEMPLATE_KEY")
+	if bucket == "" || key == "" {
+		return os.Getenv("CFN_TEMPLATE_URL"), nil
+	}
+	req, err := presigner.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(bucket),
+		Key:    aws.String(key),
+	}, s3.WithPresignExpires(templateURLLifetime))
+	if err != nil {
+		return "", fmt.Errorf("presigning s3://%s/%s: %w", bucket, key, err)
+	}
+	return req.URL, nil
 }
 
 // accountIdOrPlaceholder is accountId, or, not knowing it, a placeholder the
@@ -245,7 +278,15 @@ func GetRolePolicyHandler(ctx context.Context, request events.APIGatewayV2HTTPRe
 		region = "us-east-1"
 	}
 	resp.AccountId = accountId
-	resp.CloudFormation = newCloudFormationSetup(os.Getenv("CFN_TEMPLATE_URL"), os.Getenv("CFN_TEMPLATE_VERSION"), region, resp)
+	templateURL, err := cfnTemplateURL(ctx, s3.NewPresignClient(s3.NewFromConfig(cfg)))
+	if err != nil {
+		log.Printf("role-policy: %v", err)
+		return events.APIGatewayV2HTTPResponse{
+			StatusCode: http.StatusInternalServerError,
+			Body:       `{"error":"failed to link the CloudFormation template"}`,
+		}, nil
+	}
+	resp.CloudFormation = newCloudFormationSetup(templateURL, os.Getenv("CFN_TEMPLATE_VERSION"), region, resp)
 
 	// Pennsieve remembers whom it gave the code to, for which role: only that
 	// user can register that role with it (POST /accounts).
