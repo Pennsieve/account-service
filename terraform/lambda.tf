@@ -2,7 +2,7 @@ resource "aws_lambda_function" "service_lambda" {
   description   = "Account Service (image_tag: ${var.image_tag})"
   function_name = "${var.environment_name}-${var.service_name}-service-lambda-${data.terraform_remote_state.region.outputs.aws_region_shortname}"
   handler       = "bootstrap"
-  runtime       = "provided.al2"
+  runtime       = "provided.al2023"
   architectures = ["arm64"]
   role          = aws_iam_role.service_lambda_role.arn
   timeout       = 300
@@ -98,7 +98,7 @@ resource "aws_lambda_function" "eventbridge_handler_lambda" {
   description   = "Account Service EventBridge Handler (image_tag: ${var.image_tag})"
   function_name = "${var.environment_name}-${var.service_name}-eventbridge-handler-${data.terraform_remote_state.region.outputs.aws_region_shortname}"
   handler       = "bootstrap"
-  runtime       = "provided.al2"
+  runtime       = "provided.al2023"
   architectures = ["arm64"]
   role          = aws_iam_role.eventbridge_handler_lambda_role.arn
   timeout       = 60
@@ -266,7 +266,7 @@ resource "aws_lambda_function" "check_user_node_access" {
   s3_key    = "${var.service_name}/${var.service_name}-check-access-${var.image_tag}.zip"
 
   handler       = "bootstrap"
-  runtime       = "provided.al2"
+  runtime       = "provided.al2023"
   architectures = ["arm64"]
   timeout       = 30
   memory_size   = 256
@@ -317,7 +317,7 @@ resource "aws_lambda_function" "health_checker_lambda" {
   description   = "Account Service Health Checker (image_tag: ${var.image_tag})"
   function_name = "${var.environment_name}-${var.service_name}-health-checker-${data.terraform_remote_state.region.outputs.aws_region_shortname}"
   handler       = "bootstrap"
-  runtime       = "provided.al2"
+  runtime       = "provided.al2023"
   architectures = ["arm64"]
   role          = aws_iam_role.health_checker_lambda_role.arn
   timeout       = 300
