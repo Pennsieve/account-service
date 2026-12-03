@@ -27,6 +27,7 @@ const (
 	TEST_STORAGE_NODES_TABLE          = "test-storage-nodes-table"
 	TEST_STORAGE_NODE_WORKSPACE_TABLE = "test-storage-node-workspace-table"
 	TEST_NODE_QUOTA_TABLE             = "test-node-quota-table"
+	TEST_STORAGE_NODE_QUOTA_TABLE     = "test-storage-node-quota-table"
 	TEST_ROLE_CODES_TABLE             = "test-role-codes-table"
 )
 
@@ -64,6 +65,7 @@ func SetupPackageTables() error {
 		{TEST_STORAGE_NODES_TABLE, createSharedStorageNodesTable},
 		{TEST_STORAGE_NODE_WORKSPACE_TABLE, createSharedStorageNodeWorkspaceTable},
 		{TEST_NODE_QUOTA_TABLE, createSharedNodeQuotaTable},
+		{TEST_STORAGE_NODE_QUOTA_TABLE, func() error { return createSharedPKSKTable(TEST_STORAGE_NODE_QUOTA_TABLE) }},
 		{TEST_ROLE_CODES_TABLE, createSharedRoleCodesTable},
 	}
 
@@ -172,6 +174,12 @@ func createSharedNodesTable() error {
 // createSharedNodeQuotaTable mirrors the node_quota_table in terraform:
 // pk/sk composite, no GSI, no TTL.
 func createSharedNodeQuotaTable() error {
+	return createSharedPKSKTable(TEST_NODE_QUOTA_TABLE)
+}
+
+// createSharedPKSKTable creates a pk/sk composite table with no GSI and no TTL,
+// the shape of node_quota_table and storage_node_quota_table in terraform.
+func createSharedPKSKTable(tableName string) error {
 	_, err := globalTestClient.CreateTable(context.TODO(), &dynamodb.CreateTableInput{
 		AttributeDefinitions: []types.AttributeDefinition{
 			{
@@ -193,7 +201,7 @@ func createSharedNodeQuotaTable() error {
 				KeyType:       types.KeyTypeRange,
 			},
 		},
-		TableName:   aws.String(TEST_NODE_QUOTA_TABLE),
+		TableName:   aws.String(tableName),
 		BillingMode: types.BillingModePayPerRequest,
 	})
 	return err

@@ -281,6 +281,50 @@ resource "aws_dynamodb_table" "node_quota_table" {
   )
 }
 
+// Download byte budgets per storage node.
+//
+// download-service reads this table directly when it signs download links and
+// refuses links that would exceed the budget; account-service owns the rows and
+// the API (/storage-nodes/{id}/download-quotas). Same layout as node_quota_table,
+// with the workspace as the override tier:
+//
+//   pk = NODE#{storageNodeUuid}
+//   sk = LIMITS#DEFAULT | LIMITS#WORKSPACE#{workspaceNodeId}
+//
+// Attributes: userDailyBytes (per user per UTC day), workspaceWeeklyBytes (per
+// workspace per ISO week). An absent attribute inherits, workspace row -> default
+// row -> download-service's platform default; 0 blocks downloads. No TTL:
+// policy is durable until an operator changes it.
+resource "aws_dynamodb_table" "storage_node_quota_table" {
+  name         = "${var.environment_name}-storage-node-quota-table-${data.terraform_remote_state.region.outputs.aws_region_shortname}"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "pk"
+  range_key    = "sk"
+
+  attribute {
+    name = "pk"
+    type = "S"
+  }
+
+  attribute {
+    name = "sk"
+    type = "S"
+  }
+
+  point_in_time_recovery {
+    enabled = true
+  }
+
+  tags = merge(
+    local.common_tags,
+    {
+      "Name"         = "${var.environment_name}-storage-node-quota-table-${data.terraform_remote_state.region.outputs.aws_region_shortname}"
+      "name"         = "${var.environment_name}-storage-node-quota-table-${data.terraform_remote_state.region.outputs.aws_region_shortname}"
+      "service_name" = var.service_name
+    },
+  )
+}
+
 resource "aws_dynamodb_table" "chat_user_usage_table" {
   name           = "${var.environment_name}-chat-user-usage-table-${data.terraform_remote_state.region.outputs.aws_region_shortname}"
   billing_mode   = "PAY_PER_REQUEST"

@@ -85,6 +85,17 @@ output "node_quota_table_name" {
   value = aws_dynamodb_table.node_quota_table.name
 }
 
+// download-service reads this table directly to enforce download budgets when
+// signing links, so it needs both the name (env var) and the ARN (IAM policy)
+// from remote state.
+output "storage_node_quota_table_arn" {
+  value = aws_dynamodb_table.storage_node_quota_table.arn
+}
+
+output "storage_node_quota_table_name" {
+  value = aws_dynamodb_table.storage_node_quota_table.name
+}
+
 output "chat_user_quota_table_arn" {
   value = aws_dynamodb_table.chat_user_quota_table.arn
 }
