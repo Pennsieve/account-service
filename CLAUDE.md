@@ -39,6 +39,7 @@ See `docs/storage-nodes-plan.md` for the full design. Key concepts:
 - `POST /storage-nodes/{id}/update-config` re-applies provisioner terraform (safe — `prevent_destroy` on buckets); provisioned nodes only
 - DELETE requires `pennsieve:allow-delete=true` tag on the S3 bucket as a safety check; it runs the provisioner's destroy only for provisioned nodes, and otherwise just removes the record
 - EventBridge handler routes by source: `storage-node-provisioner` vs `compute-node-provisioner`
+- Download budgets (`/storage-nodes/{id}/download-quotas`, table `storage-node-quota-table`): bytes per user per day and per workspace per week; download-service enforces them when signing links
 
 ## Provisioner Jobs
 

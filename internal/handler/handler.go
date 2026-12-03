@@ -128,5 +128,18 @@ func AccountServiceHandler(ctx context.Context, request events.APIGatewayV2HTTPR
 	router.POST("/storage-nodes/{id}/update-config", storageHandler.PostUpdateConfigHandler)
 	router.GET("/storage-nodes/{id}/impact", storageHandler.GetDetachImpactHandler)
 
+	// Download byte budgets per storage node, enforced by download-service when
+	// it signs links (it reads the table directly).
+	//
+	// {scope} is `default` (every workspace on the node) or a workspace node id
+	// (override for that workspace, which must be attached to the node). Writes
+	// and reads of stored rows need the same access as PATCH /storage-nodes/{id};
+	// a member of a workspace may also read that workspace's /effective limits.
+	router.GET("/storage-nodes/{id}/download-quotas", storageHandler.ListDownloadQuotasHandler)
+	router.PUT("/storage-nodes/{id}/download-quotas/{scope}", storageHandler.PutDownloadQuotaHandler)
+	router.GET("/storage-nodes/{id}/download-quotas/{scope}", storageHandler.GetDownloadQuotaHandler)
+	router.DELETE("/storage-nodes/{id}/download-quotas/{scope}", storageHandler.DeleteDownloadQuotaHandler)
+	router.GET("/storage-nodes/{id}/download-quotas/{scope}/effective", storageHandler.GetEffectiveDownloadQuotaHandler)
+
 	return router.Start(ctx, request)
 }

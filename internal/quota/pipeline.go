@@ -1,5 +1,6 @@
 // Package quota resolves a compute node's effective pipeline spend limits from
-// the stored policy rows.
+// the stored policy rows, and a storage node's download byte budgets (see
+// download.go).
 //
 // Resolution is three-tier and axis-by-axis, mirroring the shape chat-service
 // uses for LLM limits:
