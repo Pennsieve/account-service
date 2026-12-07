@@ -136,6 +136,10 @@ After all services use the new resolution:
 - GSI: `workspaceId-index`
 - Fields: `storageNodeUuid`, `workspaceId`, `isDefault`, `enabledBy`, `enabledAt`
 
+**storage-node-quota-table** (download budgets, see below)
+- Hash key: `pk`, Range key: `sk`
+- Fields: `storageNodeUuid`, `scope`, `workspaceId`, `userDailyBytes`, `workspaceWeeklyBytes`, `notes`, `updatedBy`, `updatedAt`
+
 ### API Endpoints
 
 | Route | Method | Description | Auth |
@@ -149,6 +153,9 @@ After all services use the new resolution:
 | `/storage-nodes/{id}/workspace` | POST | Attach to workspace | Account owner |
 | `/storage-nodes/{id}/workspace` | DELETE | Detach from workspace | Account owner |
 | `/storage-nodes/{id}/impact` | GET | Dataset/file count impact (placeholder, needs Stage 3) | Account owner or workspace admin |
+| `/storage-nodes/{id}/download-quotas` | GET | List download budget rows | Account owner or workspace admin |
+| `/storage-nodes/{id}/download-quotas/{scope}` | GET / PUT / DELETE | Read, replace or remove one budget row (`default` or a workspace node id) | Account owner or workspace admin |
+| `/storage-nodes/{id}/download-quotas/{scope}/effective` | GET | Resolved budgets incl. platform defaults | Account owner or workspace admin; workspace member for their workspace |
 
 ### POST /storage-nodes Request
 
@@ -261,6 +268,47 @@ On `DELETE`, the log bucket is **preserved** (removed from Terraform state befor
 Triggered after: create, update (status change), delete, and EventBridge CREATE/DELETE completion.
 
 Not triggered by: workspace attach/detach (the policy covers all enabled nodes regardless of workspace).
+
+### Download Budgets
+
+Signed download links are served straight from the bucket, so every byte is
+egress on the bucket owner's bill. After one user pulled ~46 TB from the
+default bucket through signed links (~$3.7k egress), each storage node got a
+download byte budget. account-service owns the policy and its API;
+**download-service enforces it** when it signs links, reading the table
+directly.
+
+Table `{env}-storage-node-quota-table-{region}`:
+
+```
+pk = NODE#{storageNodeUuid}
+sk = LIMITS#DEFAULT                      <- every workspace on the node
+     LIMITS#WORKSPACE#{workspaceNodeId}  <- override for one workspace (N:organization:...)
+```
+
+| Attribute | Meaning |
+|-----------|---------|
+| `userDailyBytes` | Max bytes one user may download from this node, in that workspace, per UTC day |
+| `workspaceWeeklyBytes` | Max bytes a whole workspace may download from this node per ISO week (Monday 00:00 UTC) |
+| `scope` | `default` or `workspace` (redundant with `sk`) |
+| `workspaceId` | Workspace node id, on workspace rows |
+| `notes`, `updatedBy`, `updatedAt` | Audit fields |
+
+Resolution is per axis: workspace row → default row → platform default
+(500 GB per user per day, 3 TB per workspace per week). download-service holds
+the authoritative platform defaults; account-service mirrors them in
+`internal/quota/download.go` for the `/effective` endpoint. An absent attribute
+inherits, an explicit `0` blocks downloads, and negative values are rejected.
+`PUT` replaces the whole row, so sending a field as `null` (or omitting it)
+clears it back to inherit; `DELETE` removes the row.
+
+A workspace scope must be attached to the node (404 otherwise), except on
+`DELETE`, so a row left behind by a detach can still be removed.
+
+download-service gets the table from this service's Terraform remote state:
+outputs `storage_node_quota_table_name` (env var) and
+`storage_node_quota_table_arn` (IAM `dynamodb:GetItem`/`Query`), the same way
+workflow-service reads `node_quota_table_*`.
 
 ### EventBridge Integration
 

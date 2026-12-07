@@ -83,6 +83,17 @@ tags:
     description: |
       Lifecycle of storage nodes and their attachment to workspaces, including the
       impact assessment used before detaching or deleting one.
+  - name: Download Budgets
+    description: |
+      Download byte budgets on a storage node: how much one user may download
+      per UTC day and a whole workspace per ISO week (Monday 00:00 UTC).
+      download-service enforces them when it signs download links, reading the
+      policy table directly; these endpoints set and inspect the policy.
+
+      Limits resolve workspace override, then node default, then the platform
+      default held by download-service (500 GB per user per day, 3 TB per
+      workspace per week). Unlike Pipeline Budgets the chain never ends on
+      unlimited: bucket egress is billed whether or not a policy was set.
   - name: Interactive Sessions
     description: |
       Supporting endpoints for interactive (human-in-the-loop) workflow sessions,
@@ -718,6 +729,67 @@ components:
         updatedAt:
           type: string
           format: date-time
+
+    storageNodeQuota:
+      type: object
+      description: |
+        One row of download policy on a storage node. Which scope it applies
+        to is given by `scope`.
+
+        Every limit is nullable, and null means this row sets no limit on that
+        axis — resolution falls through workspace row → default row → the
+        platform default held by download-service. An explicitly stored 0 is a
+        real limit meaning "block downloads", distinct from null.
+      properties:
+        storageNodeUuid:
+          type: string
+          description: UUID of the storage node this policy applies to.
+        scope:
+          type: string
+          enum: [default, workspace]
+          description: |
+            `default` = every workspace on the node; `workspace` = one
+            workspace's override.
+        workspaceId:
+          type: string
+          description: Workspace node id (N:organization:...). Set only when scope is `workspace`.
+        userDailyBytes:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+          description: Bytes one user may download from this node, in this workspace, per UTC day.
+        workspaceWeeklyBytes:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+          description: Bytes the whole workspace may download from this node per ISO week (Monday 00:00 UTC).
+        notes:
+          type: string
+        updatedBy:
+          type: string
+        updatedAt:
+          type: string
+          format: date-time
+
+    resolvedByteLimit:
+      type: object
+      description: |
+        One resolved download axis, plus the tier that supplied it. Always has
+        a value — the platform default is the floor — and 0 means downloads
+        are blocked.
+      properties:
+        bytes:
+          type: integer
+          format: int64
+        source:
+          type: string
+          enum: [workspace, node-default, platform]
+          description: Which tier supplied this value.
+      required:
+        - bytes
+        - source
 
     resolvedLimit:
       type: object
@@ -3697,3 +3769,269 @@ paths:
           description: Forbidden
         '404':
           description: Not found
+
+  /storage-nodes/{id}/download-quotas:
+    get:
+      summary: List download budgets for a storage node
+      description: |
+        Returns every download policy row on this node: the node default
+        (`default`) and any per-workspace overrides.
+
+        **Permissions:** Same as `PATCH /storage-nodes/{id}` — account owner,
+        or a workspace administrator with manage access on a workspace the node
+        is attached to.
+      x-amazon-apigateway-integration:
+        $ref: '#/components/x-amazon-apigateway-integrations/account-service'
+      operationId: listStorageNodeDownloadQuotas
+      security:
+        - token_auth: [ ]
+      tags:
+        - Download Budgets
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+          description: The UUID of the storage node
+      responses:
+        '200':
+          description: Policy rows on this node
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  storageNodeUuid:
+                    type: string
+                  quotas:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/storageNodeQuota'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '4XX':
+          $ref: '#/components/responses/Unauthorized'
+        '5XX':
+          $ref: '#/components/responses/Error'
+
+  /storage-nodes/{id}/download-quotas/{scope}:
+    put:
+      summary: Create or replace one download budget row
+      description: |
+        Writes the policy row for `scope`.
+
+        Every axis is optional, and **null (or omitting it) clears that axis**,
+        letting it inherit from the next tier. An explicit `0` blocks downloads.
+        Negative values are rejected with 400. The write replaces the whole
+        row, so an omitted axis is cleared rather than preserved.
+
+        A workspace scope must be a workspace attached to the node (404
+        otherwise).
+
+        **Permissions:** Same as `PATCH /storage-nodes/{id}`.
+      x-amazon-apigateway-integration:
+        $ref: '#/components/x-amazon-apigateway-integrations/account-service'
+      operationId: putStorageNodeDownloadQuota
+      security:
+        - token_auth: [ ]
+      tags:
+        - Download Budgets
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+          description: The UUID of the storage node
+        - in: path
+          name: scope
+          required: true
+          schema:
+            type: string
+          description: '`default`, or a workspace node id (N:organization:...) attached to the node.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                userDailyBytes:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  nullable: true
+                  description: Bytes per user per UTC day. Null clears the axis.
+                workspaceWeeklyBytes:
+                  type: integer
+                  format: int64
+                  minimum: 0
+                  nullable: true
+                  description: Bytes per workspace per ISO week. Null clears the axis.
+                notes:
+                  type: string
+      responses:
+        '200':
+          description: The stored policy row
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/storageNodeQuota'
+        '400':
+          description: Invalid body, negative value, or invalid scope.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '4XX':
+          $ref: '#/components/responses/Unauthorized'
+        '5XX':
+          $ref: '#/components/responses/Error'
+    get:
+      summary: Get one stored download budget row
+      description: |
+        Returns the row as stored, or 404 if no policy is set for this scope.
+        Use `/effective` instead to see the resolved limits after fallback.
+
+        **Permissions:** Same as `PATCH /storage-nodes/{id}`.
+      x-amazon-apigateway-integration:
+        $ref: '#/components/x-amazon-apigateway-integrations/account-service'
+      operationId: getStorageNodeDownloadQuota
+      security:
+        - token_auth: [ ]
+      tags:
+        - Download Budgets
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+          description: The UUID of the storage node
+        - in: path
+          name: scope
+          required: true
+          schema:
+            type: string
+          description: '`default`, or a workspace node id (N:organization:...) attached to the node.'
+      responses:
+        '200':
+          description: The stored policy row
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/storageNodeQuota'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: No policy row set for this scope, or the workspace is not attached
+        '4XX':
+          $ref: '#/components/responses/Unauthorized'
+        '5XX':
+          $ref: '#/components/responses/Error'
+    delete:
+      summary: Delete one download budget row
+      description: |
+        Removes the row, so every axis it set inherits again. Deleting an
+        absent row succeeds, so the call is idempotent. The workspace need not
+        still be attached, so a row left behind by a detach can be removed.
+
+        **Permissions:** Same as `PATCH /storage-nodes/{id}`.
+      x-amazon-apigateway-integration:
+        $ref: '#/components/x-amazon-apigateway-integrations/account-service'
+      operationId: deleteStorageNodeDownloadQuota
+      security:
+        - token_auth: [ ]
+      tags:
+        - Download Budgets
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+          description: The UUID of the storage node
+        - in: path
+          name: scope
+          required: true
+          schema:
+            type: string
+          description: '`default`, or a workspace node id (N:organization:...) attached to the node.'
+      responses:
+        '204':
+          description: Deleted, or already absent
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '4XX':
+          $ref: '#/components/responses/Unauthorized'
+        '5XX':
+          $ref: '#/components/responses/Error'
+
+  /storage-nodes/{id}/download-quotas/{scope}/effective:
+    get:
+      summary: Resolved download budgets, with source attribution
+      description: |
+        Applies the resolution tiers and returns the limits in force for a
+        workspace, with the tier that supplied each axis:
+
+        workspace override → node default → platform default
+
+        The `default` scope shows what a workspace without an override gets.
+        Platform defaults (500 GB per user per day, 3 TB per workspace per week)
+        are held authoritatively by download-service; this endpoint mirrors
+        them. It reports limits only, not usage.
+
+        **Permissions:** `default`: same as `PATCH /storage-nodes/{id}`. A
+        workspace scope: the same, or a member of that workspace.
+      x-amazon-apigateway-integration:
+        $ref: '#/components/x-amazon-apigateway-integrations/account-service'
+      operationId: getStorageNodeEffectiveDownloadQuota
+      security:
+        - token_auth: [ ]
+      tags:
+        - Download Budgets
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+          description: The UUID of the storage node
+        - in: path
+          name: scope
+          required: true
+          schema:
+            type: string
+          description: '`default`, or a workspace node id (N:organization:...) attached to the node.'
+      responses:
+        '200':
+          description: Resolved limits
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  storageNodeUuid:
+                    type: string
+                  workspaceId:
+                    type: string
+                  limits:
+                    type: object
+                    properties:
+                      userDaily:
+                        $ref: '#/components/schemas/resolvedByteLimit'
+                      workspaceWeekly:
+                        $ref: '#/components/schemas/resolvedByteLimit'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '4XX':
+          $ref: '#/components/responses/Unauthorized'
+        '5XX':
+          $ref: '#/components/responses/Error'

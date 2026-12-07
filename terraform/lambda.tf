@@ -42,6 +42,11 @@ resource "aws_lambda_function" "service_lambda" {
       // unaffected. workflow-service reads this table to gate run creation.
       NODE_QUOTA_TABLE = aws_dynamodb_table.node_quota_table.name
 
+      // Download byte budgets per storage node. download-service reads this
+      // table to refuse signed links over budget; an absent row inherits the
+      // platform default it holds (500 GB/user/day, 3 TB/workspace/week).
+      STORAGE_NODE_QUOTA_TABLE = aws_dynamodb_table.storage_node_quota_table.name
+
       // External IDs issued with role configurations, and to whom: only that
       // user can register the role with one (POST /accounts).
       ROLE_CODES_TABLE = aws_dynamodb_table.compute_role_codes_table.name

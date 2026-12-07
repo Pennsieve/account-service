@@ -38,6 +38,7 @@ module "service_alarms" {
     health-check-log        = aws_dynamodb_table.health_check_log_table.name
     storage-nodes           = aws_dynamodb_table.storage_nodes_table.name
     storage-node-workspaces = aws_dynamodb_table.storage_node_workspace_table.name
+    storage-node-quota      = aws_dynamodb_table.storage_node_quota_table.name
     chat-user-quota         = aws_dynamodb_table.chat_user_quota_table.name
     chat-user-usage         = aws_dynamodb_table.chat_user_usage_table.name
   }
