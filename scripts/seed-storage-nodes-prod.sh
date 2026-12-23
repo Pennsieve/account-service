@@ -12,8 +12,8 @@
 # Data source: SELECT id, name, node_id, storage_bucket FROM pennsieve.organizations
 #
 # Prod bucket mapping (AWS account -> bucket):
-#   941165240011 (Pennsieve PROD)      -> pennsieve-prod-storage-use1  (178 orgs, default)
-#   941165240011 (Pennsieve PROD)      -> pennsieve-prod-storage-afs1  (SEED, SEEG)
+#   740463337177 (Pennsieve PROD)      -> pennsieve-prod-storage-use1  (178 orgs, default)
+#   740463337177 (Pennsieve PROD)      -> pennsieve-prod-storage-afs1  (SEED, SEEG)
 #   376308453966 (NIH CommonFund)      -> prd-sparc-storage-use1       (SPARC, SPARC Codeathon)
 #   225366564863 (REJOIN Strides)      -> prod-rejoin-storage-use1     (RE-JOIN)
 #   225366564863 (REJOIN Strides)      -> prod-precision-storage-use1  (NIH PRECISION)
@@ -24,7 +24,7 @@ API_BASE="${1:?Usage: $0 <api-base-url> <auth-token>}"
 AUTH_TOKEN="${2:?Missing auth-token}"
 
 # Account UUIDs (verified via GET /accounts?account_owner=true)
-PENNSIEVE_ACCOUNT_UUID="240cd74e-6a68-42cf-9a4d-406a1056c33e"  # Pennsieve PROD (941165240011)
+PENNSIEVE_ACCOUNT_UUID="240cd74e-6a68-42cf-9a4d-406a1056c33e"  # Pennsieve PROD (740463337177)
 SPARC_ACCOUNT_UUID="cada993f-80af-4d27-8c04-c697f6d5bcc7"      # NIH CommonFund (376308453966)
 REJOIN_ACCOUNT_UUID="c83211c1-804d-46ab-9ba4-4809c78d67e8"     # REJOIN Strides (225366564863)
 
