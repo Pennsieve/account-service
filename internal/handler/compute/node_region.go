@@ -56,6 +56,24 @@ func allowedNodeRegions(home string) []string {
 	return regions
 }
 
+// isAWSAccount is whether an account's type is AWS. A region is an AWS
+// region, so only a node in an AWS account has one: a node of another kind
+// (one run by the Pennsieve Agent, say) is not somewhere a region names, and
+// none of the rules below are about it. An account without a type is from
+// before types were kept, when every account was AWS.
+func isAWSAccount(accountType string) bool {
+	t := strings.TrimSpace(accountType)
+	return t == "" || strings.EqualFold(t, "aws")
+}
+
+// regionForAccount refuses a region for a node that is not in an AWS account.
+func regionForAccount(accountType, region string) error {
+	if region == "" || isAWSAccount(accountType) {
+		return nil
+	}
+	return fmt.Errorf("a region can only be chosen for a compute node in an AWS account (this account's type is %s)", accountType)
+}
+
 func outsideHome(home, region string) bool {
 	return region != "" && region != home
 }
@@ -148,8 +166,12 @@ func nodeRegionEnv(region string) []types.KeyValuePair {
 // when it is one the service knows. A record with one is never changed: an
 // event that names another region, or for a node outside the service's region
 // names none, is an error. The node is then not where its record says, and
-// must not be shown as working there.
+// must not be shown as working there. A node that is not in an AWS account
+// has no region, and is left as it is.
 func checkEventRegion(home string, node *models.DynamoDBNode, event ComputeNodeEvent) error {
+	if !isAWSAccount(node.AccountType) {
+		return nil
+	}
 	urlRegion := models.RegionFromGatewayURL(event.ComputeNodeGatewayUrl)
 	actual := event.Region
 	if !models.IsRegionName(actual) {

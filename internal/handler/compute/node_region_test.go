@@ -194,3 +194,36 @@ func TestEventForAnotherRegionFailsTheNode(t *testing.T) {
 	assert.Equal(t, "Enabled", store.nodes["node-1"].Status)
 	assert.Equal(t, home, store.nodes["node-1"].NodeRegion)
 }
+
+// A region is an AWS region: a node in another kind of account has none, and
+// the region rules are not about it.
+func TestRegionIsForAWSAccounts(t *testing.T) {
+	for _, accountType := range []string{"", "aws", "AWS", " Aws "} {
+		if !isAWSAccount(accountType) {
+			t.Errorf("isAWSAccount(%q) = false", accountType)
+		}
+		if err := regionForAccount(accountType, "af-south-1"); err != nil {
+			t.Errorf("region refused for account type %q: %v", accountType, err)
+		}
+	}
+	for _, accountType := range []string{"local", "agent", "azure", "gcp"} {
+		if isAWSAccount(accountType) {
+			t.Errorf("isAWSAccount(%q) = true", accountType)
+		}
+		if err := regionForAccount(accountType, "af-south-1"); err == nil {
+			t.Errorf("region accepted for account type %q", accountType)
+		}
+		// Without a region there is nothing to refuse.
+		if err := regionForAccount(accountType, ""); err != nil {
+			t.Errorf("account type %q without a region refused: %v", accountType, err)
+		}
+	}
+
+	// Its provisioner's events neither give it a region nor fail it.
+	t.Setenv(computeNodeRegionsEnv, "af-south-1")
+	node := models.DynamoDBNode{Uuid: "n", AccountType: "local"}
+	event := ComputeNodeEvent{Region: "af-south-1", ComputeNodeGatewayUrl: "https://abc.lambda-url.af-south-1.on.aws/"}
+	if err := checkEventRegion(home, &node, event); err != nil || node.NodeRegion != "" {
+		t.Errorf("checkEventRegion on a local node: err %v, region %q; want none", err, node.NodeRegion)
+	}
+}

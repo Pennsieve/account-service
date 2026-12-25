@@ -349,6 +349,14 @@ func PostComputeNodesHandler(ctx context.Context, request events.APIGatewayV2HTT
 		}, nil
 	}
 
+	// A region is an AWS region: only a node in an AWS account has one.
+	if err := regionForAccount(account.AccountType, req.Region); err != nil {
+		return events.APIGatewayV2HTTPResponse{
+			StatusCode: http.StatusBadRequest,
+			Body:       errors.ComputeHandlerError(handlerName, err),
+		}, nil
+	}
+
 	// When organizationId is omitted, only the account owner can create a node
 	// (no workspace context, so enablement and admin-on-public paths don't apply).
 	if organizationId == "" && account.UserId != userId {
