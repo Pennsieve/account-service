@@ -38,6 +38,9 @@ type ComputeNodeEvent struct {
 	// Pennsieve parent zone so {accountKey}.compute.pennsieve.net resolves.
 	InteractiveZoneName        string   `json:"interactiveZoneName,omitempty"`
 	InteractiveZoneNameServers []string `json:"interactiveZoneNameServers,omitempty"`
+	// Region is the AWS region the provisioner deployed the node in
+	// (provisioner v1.60.0 and later).
+	Region string `json:"region,omitempty"`
 }
 
 // ComputeNodeErrorEvent represents error events from the provisioner
@@ -124,6 +127,13 @@ func handleProvisioningComplete(ctx context.Context, nodeStore store_dynamodb.No
 	node.EfsId = event.EfsId
 	node.QueueUrl = event.QueueUrl
 	node.Status = "Enabled" // Change from Pending to Enabled
+	// A node that was not built in the region it was created for is not
+	// shown as working: it is Failed, with what was built on its record so a
+	// delete can remove it.
+	if err := checkEventRegion(serviceRegion(), &node, event); err != nil {
+		log.Printf("Error: %v; marking the node Failed", err)
+		node.Status = "Failed"
+	}
 	readJobId := node.ProvisionerJobId
 	endProvisionerJob(&node)
 
@@ -134,7 +144,7 @@ func handleProvisioningComplete(ctx context.Context, nodeStore store_dynamodb.No
 		return fmt.Errorf("failed to update node: %w", err)
 	}
 
-	log.Printf("Successfully updated node %s to Enabled status with infrastructure details", event.ComputeNodeId)
+	log.Printf("Successfully updated node %s to %s status with infrastructure details", event.ComputeNodeId, node.Status)
 
 	// Best-effort: create/refresh the interactive subdomain NS delegation, and —
 	// if this is the FIRST time the zone is delegated — kick off phase 2 (cert
@@ -250,6 +260,7 @@ func handleUpdateComplete(ctx context.Context, nodeStore store_dynamodb.NodeStor
 	}
 
 	// Update infrastructure details if provided
+	regionErr := checkEventRegion(serviceRegion(), &node, event)
 	if event.ComputeNodeGatewayUrl != "" {
 		node.ComputeNodeGatewayUrl = event.ComputeNodeGatewayUrl
 	}
@@ -283,8 +294,13 @@ func handleUpdateComplete(ctx context.Context, nodeStore store_dynamodb.NodeStor
 		node.ProvisionerImageTag = event.ProvisionerImageTag
 	}
 
-	// Ensure status is Enabled after successful update
+	// Ensure status is Enabled after successful update, unless the node is
+	// not in the region it was created for
 	node.Status = "Enabled"
+	if regionErr != nil {
+		log.Printf("Error: %v; marking the node Failed", regionErr)
+		node.Status = "Failed"
+	}
 	readJobId := node.ProvisionerJobId
 	endProvisionerJob(&node)
 

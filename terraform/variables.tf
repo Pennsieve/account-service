@@ -150,3 +150,13 @@ variable "platform_compute_node_uuid" {
   default = ""
 }
 
+
+# AWS regions a compute node may be created in besides the service's own,
+# comma-separated (for example "af-south-1"). Empty: the service's own region
+# only, as before a node's region could be chosen. A region listed here must
+# be enabled in the customer's AWS account, and needs provisioner v1.60.0 or
+# newer.
+variable "compute_node_regions" {
+  type    = string
+  default = ""
+}

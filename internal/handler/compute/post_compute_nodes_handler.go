@@ -309,6 +309,23 @@ func PostComputeNodesHandler(ctx context.Context, request events.APIGatewayV2HTT
 		}
 	}
 
+	// A node outside the service's own region: only where allowed, on a
+	// provisioner that deploys it there, without what isn't available there.
+	req.Region = strings.TrimSpace(req.Region)
+	regionErr := validateNodeRegion(cfg.Region, req.Region)
+	if regionErr == nil {
+		regionErr = regionProvisioner(cfg.Region, req.Region, req.ProvisionerImage, req.ProvisionerImageTag)
+	}
+	if regionErr == nil {
+		regionErr = regionFeatures(cfg.Region, req.Region, req.DeploymentMode, req.EnableLLMAccess, resolveIntPtr(req.MaxInteractiveSessions, 0) > 0)
+	}
+	if err := regionErr; err != nil {
+		return events.APIGatewayV2HTTPResponse{
+			StatusCode: http.StatusBadRequest,
+			Body:       errors.ComputeHandlerError(handlerName, err),
+		}, nil
+	}
+
 	dynamoDBClient := dynamodb.NewFromConfig(cfg)
 	accountsTable := os.Getenv("ACCOUNTS_TABLE")
 	accountStore := store_dynamodb.NewAccountDatabaseStore(dynamoDBClient, accountsTable)
@@ -495,6 +512,7 @@ func PostComputeNodesHandler(ctx context.Context, request events.APIGatewayV2HTT
 			GpuTier:                resolveStringPtr(req.GpuTier, "small"),
 			MaxInteractiveSessions: resolveIntPtr(req.MaxInteractiveSessions, 0),
 			RunDataStore:           newNodeRunDataStore,
+			NodeRegion:             req.Region,
 			Status:                 "Pending", // New Pending status
 		}
 		// The create is the node's first provisioner job: no other can start
@@ -719,6 +737,8 @@ func PostComputeNodesHandler(ctx context.Context, request events.APIGatewayV2HTT
 			LaunchType: types.LaunchTypeFargate,
 		}
 
+		runTaskIn.Overrides.ContainerOverrides[0].Environment = append(runTaskIn.Overrides.ContainerOverrides[0].Environment,
+			nodeRegionEnv(req.Region)...)
 		taskRunner := runner.NewECSTaskRunner(client, runTaskIn)
 		if err := taskRunner.Run(ctx); err != nil {
 			log.Println(err)
@@ -780,6 +800,7 @@ func PostComputeNodesHandler(ctx context.Context, request events.APIGatewayV2HTT
 			GpuTier:                resolveStringPtr(req.GpuTier, "small"),
 			MaxInteractiveSessions: resolveIntPtr(req.MaxInteractiveSessions, 0),
 			Status:                 "Pending",
+			Region:                 req.Region,
 		}
 
 		m, err := json.Marshal(createdNode)

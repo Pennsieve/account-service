@@ -130,7 +130,8 @@ func (h *Handler) checkNode(ctx context.Context, node models.DynamoDBNode) resul
 		return r
 	}
 
-	client := clients.NewProvisionerClient(node.ComputeNodeGatewayUrl, h.Config.Region, h.Config.AWSCfg)
+	// Signed for the node's own region, which is not always the service's.
+	client := clients.NewProvisionerClient(node.ComputeNodeGatewayUrl, node.SigningRegion(h.Config.Region), h.Config.AWSCfg)
 	body, err := client.Get(ctx, healthCheckPath)
 	if err != nil {
 		var httpErr *clients.ProvisionerHTTPError
