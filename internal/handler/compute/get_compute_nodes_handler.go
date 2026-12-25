@@ -253,7 +253,11 @@ func GetComputesNodesHandler(ctx context.Context, request events.APIGatewayV2HTT
 		jsonNodes = []models.Node{}
 	}
 
-	m, err := json.Marshal(models.NodesListResponse{Nodes: jsonNodes, LatestVersion: latestVersion})
+	listResponse := models.NodesListResponse{Nodes: jsonNodes, LatestVersion: latestVersion}
+	if regions := allowedNodeRegions(cfg.Region); len(regions) > 1 {
+		listResponse.Regions = regions
+	}
+	m, err := json.Marshal(listResponse)
 	if err != nil {
 		log.Println(err.Error())
 		return events.APIGatewayV2HTTPResponse{

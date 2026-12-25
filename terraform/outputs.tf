@@ -134,3 +134,9 @@ output "cloudformation_template_url" {
 output "cloudformation_templates_bucket" {
   value = aws_s3_bucket.cloudformation_templates.id
 }
+
+# The regions compute nodes can be created in besides this one, with their
+# buckets' short names (variables.tf). download-service reads it.
+output "compute_node_regions" {
+  value = var.compute_node_regions
+}

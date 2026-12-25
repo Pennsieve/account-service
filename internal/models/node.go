@@ -1,6 +1,7 @@
 package models
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/attributevalue"
@@ -24,14 +25,19 @@ type CreateComputeNodeRequest struct {
 	// MaxInteractiveSessions > 0 enables interactive (Jupyter) sessions on the
 	// node and drives the shared per-account ALB + DNS delegation.
 	MaxInteractiveSessions *int `json:"maxInteractiveSessions,omitempty"`
+	// Region is the AWS region to deploy the node in. Empty: the service's
+	// own region, as before a region could be chosen. It cannot be changed
+	// afterwards.
+	Region string `json:"region,omitempty"`
 }
 
 // Node is the response representation of a compute node
 type Node struct {
 	Uuid string `json:"uuid"`
 	Name string `json:"name"`
-	// Region is the node's AWS region, from its gateway's URL (the node
-	// record has none): what the app compares data's regions with.
+	// Region is the node's AWS region: the one it was created in, or for a
+	// node whose record has none, the one its gateway's URL names. What the
+	// app compares data's regions with.
 	Region              string      `json:"region,omitempty"`
 	Description         string      `json:"description"`
 	QueueUrl            string      `json:"queueUrl"`
@@ -78,6 +84,9 @@ type Node struct {
 type NodesListResponse struct {
 	Nodes         []Node `json:"nodes"`
 	LatestVersion string `json:"latestVersion,omitempty"`
+	// Regions are the AWS regions a node can be created in, the service's own
+	// first. Absent when that is the only one.
+	Regions []string `json:"regions,omitempty"`
 }
 
 type NodeAccount struct {
@@ -139,6 +148,10 @@ type DynamoDBNode struct {
 	MaxGpuInstances            int    `dynamodbav:"maxGpuInstances"`
 	GpuTier                    string `dynamodbav:"gpuTier"`
 	MaxInteractiveSessions     int    `dynamodbav:"maxInteractiveSessions"`
+	// NodeRegion is the AWS region the node is deployed in, as asked for at
+	// its creation or reported by its provisioner. Empty on a node created
+	// before regions (it is in the service's own): read Region().
+	NodeRegion string `dynamodbav:"region,omitempty"`
 	// RunDataStore is where a run's data passes between steps: "s3", or
 	// "efs" when empty. New nodes are created with "s3"; older ones are
 	// switched with update-config. A rollout switch: remove once every node
@@ -226,16 +239,43 @@ func (n DynamoDBNode) OrganizationNodeId() string {
 	)
 }
 
+var awsRegionName = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]$`)
+
+// IsRegionName is whether s has the shape of an AWS region's name
+// (us-east-1, af-south-1). A region is used in hostnames, request signatures
+// and the provisioner's environment, so nothing else is taken for one.
+func IsRegionName(s string) bool {
+	return len(s) <= 25 && awsRegionName.MatchString(s)
+}
+
 // RegionFromGatewayURL is the AWS region a compute node's gateway URL
 // (https://{url-id}.lambda-url.{region}.on.aws/) names, or "".
 func RegionFromGatewayURL(gatewayURL string) string {
 	parts := strings.Split(gatewayURL, ".")
-	if len(parts) < 3 || parts[1] != "lambda-url" {
+	if len(parts) < 3 || parts[1] != "lambda-url" || !IsRegionName(parts[2]) {
 		return ""
 	}
 	return parts[2]
 }
 
-// Region is the node's AWS region, from its gateway's URL; "" before it's
-// provisioned.
-func (i DynamoDBNode) Region() string { return RegionFromGatewayURL(i.ComputeNodeGatewayUrl) }
+// Region is the node's AWS region: the one on its record, else the one its
+// gateway's URL names; "" for a node without either (not provisioned yet).
+func (i DynamoDBNode) Region() string {
+	if i.NodeRegion != "" {
+		return i.NodeRegion
+	}
+	return RegionFromGatewayURL(i.ComputeNodeGatewayUrl)
+}
+
+// SigningRegion is the region calls to the node's gateway are signed for:
+// the one its URL names, which is the one the signature must match, else the
+// record's, else fallback (the service's own).
+func (i DynamoDBNode) SigningRegion(fallback string) string {
+	if r := RegionFromGatewayURL(i.ComputeNodeGatewayUrl); r != "" {
+		return r
+	}
+	if IsRegionName(i.NodeRegion) {
+		return i.NodeRegion
+	}
+	return fallback
+}

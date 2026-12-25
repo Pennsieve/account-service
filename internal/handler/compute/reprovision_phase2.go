@@ -123,6 +123,7 @@ func triggerInteractivePhase2(ctx context.Context, cfg aws.Config, nodeStore sto
 		"EXTERNAL_ID":              account.ExternalId,
 		"PROVISIONER_JOB_ID":       node.ProvisionerJobId,
 	})
+	env = append(env, nodeRegionEnv(node.NodeRegion)...)
 
 	runTaskIn := &ecs.RunTaskInput{
 		TaskDefinition: taskDef.TaskDefinitionArn,

@@ -331,12 +331,19 @@ components:
           description: Maximum concurrent interactive (Jupyter) sessions. Set to 0 to disable interactive sessions (no ALB / DNS cost). >0 enables the shared per-account ALB + delegated subdomain.
           default: 0
           minimum: 0
+        region:
+          type: string
+          description: AWS region to deploy the node in, one of the regions GET /compute-nodes lists. Omit for the platform's own region. Only for a node in an AWS account. It cannot be changed after creation. A node in another region needs provisioner v1.60.0 or newer, and cannot yet be compliant, have LLM access, or have notebook sessions in secure mode.
+          example: af-south-1
     computeNodeResponse:
       type: object
       properties:
         uuid:
           type: string
           description: UUID of the compute node
+        region:
+          type: string
+          description: AWS region the node is in. Empty until a node created without one is provisioned, and for a node that is not in an AWS account.
         name:
           type: string
           description: Name of the compute node
@@ -1527,9 +1534,20 @@ paths:
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/computeNodeResponse'
+                type: object
+                properties:
+                  nodes:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/computeNodeResponse'
+                  latestVersion:
+                    type: string
+                    description: The newest provisioner release, when known.
+                  regions:
+                    type: array
+                    items:
+                      type: string
+                    description: The AWS regions a compute node can be created in, the platform's own first. Only present when there is more than one.
         '4XX':
           $ref: '#/components/responses/Unauthorized'
         '5XX':

@@ -150,3 +150,17 @@ variable "platform_compute_node_uuid" {
   default = ""
 }
 
+
+# The AWS regions a compute node can be created in besides this one, each
+# with the short name the platform's buckets of that region end in:
+# { "af-south-1" = "afs1" }. Empty: this region only, as before a node's
+# region could be chosen. A region listed here must be enabled in the
+# customer's AWS account, and needs provisioner v1.60.0 or newer.
+#
+# This is the one place the regions are set. The service takes the region
+# names; the map is an output, which download-service reads to keep archives
+# of files in a region in that region (its exports bucket there).
+variable "compute_node_regions" {
+  type    = map(string)
+  default = {}
+}

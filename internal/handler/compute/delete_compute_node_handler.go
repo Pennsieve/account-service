@@ -134,6 +134,20 @@ func DeleteComputeNodeHandler(ctx context.Context, request events.APIGatewayV2HT
 	if provisionerImageTag == "" {
 		provisionerImageTag = "latest"
 	}
+	// A node outside the service's region is only torn down by a provisioner
+	// that looks for it there: the tag above when it is such a release, else
+	// the newest release, else the one the node is on.
+	if outsideHome(cfg.Region, computeNode.NodeRegion) && !regionTagOK(provisionerImageTag) {
+		tag, err := regionTeardownTag(cfg.Region, computeNode, provisionerImageTag, getResolver(cfg).LatestVersion(ctx, provisionerImage))
+		if err != nil {
+			log.Println(err)
+			return events.APIGatewayV2HTTPResponse{
+				StatusCode: http.StatusConflict,
+				Body:       errors.ComputeHandlerError(handlerName, err),
+			}, nil
+		}
+		provisionerImageTag = tag
+	}
 
 	// When the account's role was removed (or no longer trusts Pennsieve), the
 	// provisioner can't assume it, so a teardown would only fail and leave the
@@ -176,7 +190,7 @@ func DeleteComputeNodeHandler(ctx context.Context, request events.APIGatewayV2HT
 	// count comes from the node's gateway /health. If it's unknown (old or
 	// unreachable gateway) we proceed and rely on the provisioner-side delete()
 	// active-execution check as the backstop.
-	if active, known := activeExecutionsViaGateway(ctx, computeNode.ComputeNodeGatewayUrl, cfg.Region, cfg); known && active > 0 {
+	if active, known := activeExecutionsViaGateway(ctx, computeNode.ComputeNodeGatewayUrl, computeNode.SigningRegion(cfg.Region), cfg); known && active > 0 {
 		log.Printf("Refusing delete of node %s: %d active execution(s) reported by gateway", uuid, active)
 		return events.APIGatewayV2HTTPResponse{
 			StatusCode: http.StatusConflict,
@@ -381,6 +395,7 @@ func DeleteComputeNodeHandler(ctx context.Context, request events.APIGatewayV2HT
 		LaunchType: types.LaunchTypeFargate,
 	}
 
+	runTaskIn.Overrides.ContainerOverrides[0].Environment = append(runTaskIn.Overrides.ContainerOverrides[0].Environment, nodeRegionEnv(computeNode.NodeRegion)...)
 	ecsRunner := runner.NewECSTaskRunner(client, runTaskIn)
 	if err := ecsRunner.Run(ctx); err != nil {
 		log.Println(err)

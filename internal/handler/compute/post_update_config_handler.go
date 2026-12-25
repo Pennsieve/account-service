@@ -193,6 +193,13 @@ func PostUpdateConfigHandler(ctx context.Context, request events.APIGatewayV2HTT
 	if req.LlmBaaAcknowledged != nil && *req.LlmBaaAcknowledged {
 		computeNode.LlmBaaAcknowledged = true
 	}
+	// What a node outside the service's region can't have yet.
+	if err := regionFeatures(cfg.Region, computeNode.NodeRegion, computeNode.DeploymentMode, computeNode.EnableLLMAccess, computeNode.MaxInteractiveSessions > 0); err != nil {
+		return events.APIGatewayV2HTTPResponse{
+			StatusCode: http.StatusBadRequest,
+			Body:       errors.ComputeHandlerError(handlerName, err),
+		}, nil
+	}
 	// A re-provision re-applies the node with the new config; it is
 	// Updating until the provisioner reports the update done
 	// (handleUpdateComplete) or failed, as for a version update (PUT). Test
@@ -317,6 +324,7 @@ func PostUpdateConfigHandler(ctx context.Context, request events.APIGatewayV2HTT
 		"EXTERNAL_ID":              account.ExternalId,
 		"PROVISIONER_JOB_ID":       computeNode.ProvisionerJobId,
 	})
+	env = append(env, nodeRegionEnv(computeNode.NodeRegion)...)
 
 	runTaskIn := &ecs.RunTaskInput{
 		TaskDefinition: dynamicTaskDef.TaskDefinitionArn,

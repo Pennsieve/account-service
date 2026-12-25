@@ -141,6 +141,23 @@ func PutComputeNodeHandler(ctx context.Context, request events.APIGatewayV2HTTPR
 		}, nil
 	}
 
+	// A node outside the service's region stays on a provisioner that keeps
+	// it there, and without what isn't available there.
+	interactiveAfter := computeNode.MaxInteractiveSessions > 0
+	if updateRequest.MaxInteractiveSessions != nil {
+		interactiveAfter = *updateRequest.MaxInteractiveSessions > 0
+	}
+	regionErr := regionProvisioner(cfg.Region, computeNode.NodeRegion, updateRequest.ProvisionerImage, updateRequest.ProvisionerImageTag)
+	if regionErr == nil {
+		regionErr = regionFeatures(cfg.Region, computeNode.NodeRegion, computeNode.DeploymentMode, computeNode.EnableLLMAccess, interactiveAfter)
+	}
+	if regionErr != nil {
+		return events.APIGatewayV2HTTPResponse{
+			StatusCode: http.StatusBadRequest,
+			Body:       errors.ComputeHandlerError(handlerName, regionErr),
+		}, nil
+	}
+
 	// The node keeps its running version until the provisioner reports the
 	// update done (handleUpdateComplete); until then it is Updating, with the
 	// version it is moving to as pending.
@@ -422,6 +439,7 @@ func PutComputeNodeHandler(ctx context.Context, request events.APIGatewayV2HTTPR
 		LaunchType: types.LaunchTypeFargate,
 	}
 
+	runTaskIn.Overrides.ContainerOverrides[0].Environment = append(runTaskIn.Overrides.ContainerOverrides[0].Environment, nodeRegionEnv(computeNode.NodeRegion)...)
 	taskRunner := runner.NewECSTaskRunner(client, runTaskIn)
 	if err := taskRunner.Run(ctx); err != nil {
 		log.Println(err)
